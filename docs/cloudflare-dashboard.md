@@ -1,5 +1,4 @@
 # 在 Cloudflare 网页仪表盘部署 IMG
-
 本指南适用于 GitHub 私有仓库 [`ZSFan888/IMG`](https://github.com/ZSFan888/IMG) 的 `main` 分支。**在 Cloudflare 网页里部署 Worker、选择 D1，再连接 GitHub 即可。不用改 `wrangler.jsonc`，不用复制数据库 ID，也不用在本机运行命令。** D1 存放项目的管理数据，上传的原文件存放在 Hugging Face。
 
 ## 1. 准备 Hugging Face Dataset
