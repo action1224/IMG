@@ -19,15 +19,23 @@ import {
   History,
   Search,
   LoaderCircle,
+  Download,
+  Play,
 } from "lucide-react";
+import { previewMime } from "../shared/file-types.js";
+import {
+  BROWSER_UPLOAD_TIMEOUT_MS,
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_MIB,
+} from "../shared/upload-limits.js";
 import "./style.css";
 import { uploadDirect } from "./upload.js";
 import { uploadErrorMessage } from "./upload-errors.js";
 import Admin from "./Admin.jsx";
-const MAX = 50 * 1024 * 1024;
 const FORMATS = ["URL", "Markdown", "HTML", "BBCode"];
-const isImage = (item) =>
-  /\.(jpe?g|png|gif|webp|avif|bmp|tiff?|ico)$/i.test(item.url || item.name);
+const FILE_URL = /^\/file\/\d{4}\/\d{2}\/\d{2}\/[a-zA-Z0-9.-]+$/;
+const previewKind = (item) => previewMime(item.url || item.name)?.split("/")[0];
+const isImage = (item) => previewKind(item) === "image";
 function loadHistory() {
   try {
     return JSON.parse(localStorage.getItem("img-history") || "[]")
@@ -38,7 +46,7 @@ function loadHistory() {
           typeof x.name === "string" &&
           Number.isFinite(x.size) &&
           typeof x.url === "string" &&
-          /^\/file\/\d{4}\/\d{2}\/\d{2}\/[a-zA-Z0-9.-]+$/.test(x.url),
+          FILE_URL.test(x.url),
       )
       .slice(0, 100)
       .map((x) => ({ ...x, status: "done" }));
@@ -140,6 +148,7 @@ const bytes = (n) =>
     : (n / 1024).toFixed(1) + " KB";
 function UploadRow({ item, expanded = false, onRetry, onPreview, onRemove }) {
   const progress = Math.max(0, Math.min(100, Number(item.progress) || 0));
+  const kind = previewKind(item);
   return (
     <details
       className={"file-row file-row--" + item.status}
@@ -211,15 +220,25 @@ function UploadRow({ item, expanded = false, onRetry, onPreview, onRemove }) {
             </button>
           ) : null}
         </div>
-        {isImage(item) && (
+        {kind ? (
           <button
             className="icon-button"
             aria-label={"预览 " + item.name}
             onClick={() => onPreview(item)}
           >
-            <Image size={17} />
+            {kind === "image" ? <Image size={17} /> : <Play size={17} />}
           </button>
-        )}
+        ) : item.status === "done" && FILE_URL.test(item.url) ? (
+          <a
+            className="icon-button"
+            href={item.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={"打开下载页 " + item.name}
+          >
+            <Download size={17} />
+          </a>
+        ) : null}
         <button
           className="icon-button remove"
           aria-label={
@@ -415,7 +434,7 @@ function App() {
       requests.current.set(item.id, { abort: () => xhr.abort() });
       update(item.id, { status: "uploading", progress: 0 });
       xhr.open("POST", "/api/upload");
-      xhr.timeout = 300000;
+      xhr.timeout = BROWSER_UPLOAD_TIMEOUT_MS;
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable)
           update(item.id, {
@@ -488,8 +507,8 @@ function App() {
     setNotice("");
     const added = [];
     for (const file of files) {
-      if (file.size > MAX) {
-        setNotice(file.name + " 超过 50 MB，未加入上传。");
+      if (file.size > MAX_UPLOAD_BYTES) {
+        setNotice(`${file.name} 超过 ${MAX_UPLOAD_MIB} MB，未加入上传。`);
         continue;
       }
       if (!file.size) {
@@ -615,13 +634,14 @@ function App() {
     configError ||
     (config && !config.configured ? "文件存储尚未配置。" : health.message);
   const active = items.some((i) => ["queued", "uploading"].includes(i.status));
+  const viewerKind = preview && previewKind(preview);
   return (
     <>
       <a className="skip" href="#main">
         跳至上传区
       </a>
       <header>
-        <a className="brand" href="/" aria-label="IMG 图床首页">
+        <a className="brand" href="/" aria-label="IMG 文件分享首页">
           <img
             className="brand-mark"
             src="/img-logo.svg"
@@ -630,12 +650,11 @@ function App() {
             alt=""
           />
           <span>
-            IMG<span className="brand-divider">/</span>
-            <span className="brand-name">图床</span>
+            IMG<span className="brand-divider">·</span>
+            <span className="brand-name">文件分享</span>
           </span>
         </a>
         <nav aria-label="工具">
-          <span className="header-note">每一张图片，都值得被分享。</span>
           <button
             className="icon-button"
             aria-label="历史记录"
@@ -657,10 +676,10 @@ function App() {
       </header>
       <main id="main">
         <div className="eyebrow">
-          <span className="small-line" /> SIMPLE IMAGE HOSTING
+          <span className="small-line" /> FILE SHARING
         </div>
         <div className="intro">
-          <p>让图片拥有一个链接，让灵感随处可见。</p>
+          <p>上传图片、音视频或文档，生成分享链接。</p>
           <button
             type="button"
             className="storage-badge"
@@ -737,7 +756,7 @@ function App() {
             <span>支持批量上传</span>
             <i aria-hidden="true" />
             <span>
-              单文件最大 <strong>50 MB</strong>
+              单文件最大 <strong>{MAX_UPLOAD_MIB} MB</strong>
             </span>
             <i aria-hidden="true" />
             <span>Ctrl / ⌘ + V 粘贴</span>
@@ -924,7 +943,13 @@ function App() {
       <dialog
         ref={viewer}
         className="viewer"
-        aria-label="图片预览"
+        aria-label={
+          viewerKind === "video"
+            ? "视频预览"
+            : viewerKind === "audio"
+              ? "音频预览"
+              : "图片预览"
+        }
         onClose={() => setPreview(null)}
       >
         <div className="dialog-heading">
@@ -937,9 +962,22 @@ function App() {
             <X size={20} />
           </button>
         </div>
-        {preview && (
+        {viewerKind === "video" ? (
+          <video
+            src={preview.url || preview.local}
+            controls
+            playsInline
+            preload="metadata"
+          />
+        ) : viewerKind === "audio" ? (
+          <audio
+            src={preview.url || preview.local}
+            controls
+            preload="metadata"
+          />
+        ) : preview ? (
           <img src={preview.local || preview.url} alt={preview.name} />
-        )}
+        ) : null}
       </dialog>
     </>
   );

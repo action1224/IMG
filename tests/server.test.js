@@ -180,7 +180,7 @@ test("uploads verified raster bytes and returns relative proxy URL", async (t) =
   assert.deepEqual(await readdir(f.tempDir), []);
 });
 
-test("uploads documents and active content as downloads; fake images use .bin", async (t) => {
+test("documents and active content open download pages; fake images use .bin", async (t) => {
   const f = await fixture();
   t.after(f.close);
   for (const [filename, bytes] of [
@@ -193,7 +193,15 @@ test("uploads documents and active content as downloads; fake images use .bin", 
     assert.equal(response.status, 201);
     assert.equal(response.body.type, "application/octet-stream");
     if (filename === "fake.png") assert.match(response.body.path, /\.bin$/);
-    const downloaded = await call(f, response.body.url);
+    const page = await call(f, response.body.url);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type"), /^text\/html/);
+    assert.equal(page.headers.get("content-disposition"), null);
+    assert.ok(
+      page.body.toString().includes(`href="${response.body.url}?download=1"`),
+    );
+    assert.doesNotMatch(page.body.toString(), /<script>/);
+    const downloaded = await call(f, response.body.url + "?download=1");
     assert.equal(downloaded.status, 200);
     assert.equal(
       downloaded.headers.get("content-type"),
@@ -304,15 +312,16 @@ test("refuses unconfigured storage and exposes no token in config", async (t) =>
   await new Promise((resolve) => server.close(resolve));
 });
 
-test("accepts exactly 50 MiB and rejects 50 MiB plus one byte", async (t) => {
+test("accepts exactly 80 MiB and rejects 80 MiB plus one byte", async (t) => {
   const f = await fixture();
   t.after(f.close);
-  const exact = Buffer.alloc(MAX_FILE_SIZE);
+  const limit = 80 * 1024 * 1024;
+  const exact = Buffer.alloc(limit);
   PNG.copy(exact);
   const accepted = await postImage(f, "exact.png", exact);
   assert.equal(accepted.status, 201);
-  assert.equal(accepted.body.size, MAX_FILE_SIZE);
-  const oversized = Buffer.alloc(MAX_FILE_SIZE + 1);
+  assert.equal(accepted.body.size, limit);
+  const oversized = Buffer.alloc(limit + 1);
   PNG.copy(oversized);
   assert.equal((await postImage(f, "large.png", oversized)).status, 413);
   assert.equal(f.stored.size, 1);

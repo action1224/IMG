@@ -9,10 +9,16 @@ import { mkdir, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { createHuggingFaceStorage } from "./huggingface.js";
 import { createFileCounter } from "../shared/storage-stats.js";
-import { IMAGE_MIMES, downloadType } from "../shared/file-types.js";
+import {
+  IMAGE_MIMES,
+  nonImageType,
+  previewMime,
+} from "../shared/file-types.js";
+import { downloadPage, fileResponseHeaders } from "../shared/file-response.js";
 import { checkStorage } from "../shared/storage-health.js";
+import { MAX_UPLOAD_BYTES } from "../shared/upload-limits.js";
 
-export const MAX_FILE_SIZE = 50 * 1024 * 1024;
+export { MAX_UPLOAD_BYTES as MAX_FILE_SIZE };
 const configFrom = (env) => ({
   token: env.HF_TOKEN || "",
   repo: env.HF_REPO || "",
@@ -50,9 +56,9 @@ export function createApp(options = {}) {
     createHuggingFaceStorage(config, options.huggingFaceOptions);
   const fileCounter = createFileCounter(options.huggingFaceOptions?.fetchImpl);
   const tmpRoot = options.tempDir ?? path.join(tmpdir(), "img-hf-uploads");
-  const maxFileSize = options.maxFileSize ?? MAX_FILE_SIZE;
+  const maxFileSize = options.maxFileSize ?? MAX_UPLOAD_BYTES;
   const maxConcurrentUploads = options.maxConcurrentUploads ?? 4;
-  const uploadTimeoutMs = options.uploadTimeoutMs ?? 120_000;
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? 5 * 60 * 1000;
   let activeUploads = 0;
   const app = express();
   app.disable("x-powered-by");
@@ -171,7 +177,7 @@ export function createApp(options = {}) {
           failure = new Error("Empty files are not supported");
         } else if (req.file.size > maxFileSize) {
           status = 413;
-          failure = new Error("File exceeds 50 MiB limit");
+          failure = new Error("File exceeds upload size limit");
         } else {
           const signature = await fileTypeFromFile(req.file.path).catch(
             (error) => {
@@ -184,11 +190,8 @@ export function createApp(options = {}) {
           );
           const detected =
             signature && IMAGE_MIMES.get(signature.ext) === signature.mime
-              ? signature
-              : {
-                  ...downloadType(req.file.originalname),
-                  mime: "application/octet-stream",
-                };
+              ? { ext: signature.ext, type: signature.mime }
+              : nonImageType(req.file.originalname);
           controller.signal.throwIfAborted();
           const id = randomUUID(),
             now = new Date();
@@ -203,7 +206,7 @@ export function createApp(options = {}) {
             await storage.upload({
               path: objectPath,
               filePath: req.file.path,
-              type: detected.mime,
+              type: detected.type,
               signal: controller.signal,
             });
             fileCounter.invalidate();
@@ -224,7 +227,7 @@ export function createApp(options = {}) {
             id,
             name,
             size: req.file.size,
-            type: detected.mime,
+            type: detected.type,
             path: objectPath,
             url: "/file/" + objectPath,
             createdAt: now.toISOString(),
@@ -249,7 +252,9 @@ export function createApp(options = {}) {
         return sendError(
           res,
           status,
-          status === 413 ? "File exceeds 50 MiB limit" : failure.message,
+          status === 413
+            ? `File exceeds upload size limit of ${maxFileSize} bytes`
+            : failure.message,
         );
       }
       return res.status(201).json(result);
@@ -264,10 +269,16 @@ export function createApp(options = {}) {
     if (!validStorage)
       return sendError(res, 503, "Image storage is not configured");
     try {
+      const mime = previewMime(objectPath);
+      const download = req.query.download === "1";
+      const showPage = !mime && !download;
       const upstream = await storage.read(objectPath, {
+        method: showPage ? "GET" : req.method,
+        range: showPage ? "bytes=0-0" : req.get("Range"),
         signal: AbortSignal.timeout(30_000),
       });
-      if (!upstream?.ok || !upstream.body)
+      if (!upstream?.ok && (upstream?.status !== 416 || showPage)) {
+        await upstream?.body?.cancel();
         return sendError(
           res,
           upstream?.status === 404 ? 404 : 502,
@@ -275,19 +286,24 @@ export function createApp(options = {}) {
             ? "File not found"
             : "Image storage request failed",
         );
-      res.set(
-        "Content-Type",
-        IMAGE_MIMES.get(path.extname(objectPath).slice(1)) ||
-          "application/octet-stream",
-      );
-      res.set(
-        "Cache-Control",
-        config.private ? "private, no-store" : "public, max-age=3600",
-      );
-      if (!IMAGE_MIMES.has(path.extname(objectPath).slice(1)))
-        res.set("Content-Disposition", "attachment");
-      res.set("Content-Security-Policy", "default-src 'none'; sandbox");
-      res.set("X-Content-Type-Options", "nosniff");
+      }
+      if (showPage) {
+        await upstream.body?.cancel();
+        const page = downloadPage(objectPath, req.method);
+        return res
+          .set(Object.fromEntries(page.headers))
+          .send(await page.text());
+      }
+      const headers = fileResponseHeaders(upstream, {
+        mime,
+        download,
+        privateStorage: config.private,
+      });
+      res.status(upstream.status).set(Object.fromEntries(headers));
+      if (req.method === "HEAD" || upstream.status === 416 || !upstream.body) {
+        await upstream.body?.cancel();
+        return res.end();
+      }
       const stream = Readable.fromWeb(upstream.body);
       const cancelUpstream = () => {
         if (!res.writableFinished) stream.destroy();

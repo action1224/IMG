@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-const MAX = 50 * 1024 * 1024;
+const MAX = 80 * 1024 * 1024;
 const png = (size = 68) =>
   Buffer.concat([
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -92,6 +92,9 @@ test.describe("IMG image hosting UI", () => {
     await expect(
       row.getByRole("button", { name: "预览 notes.txt" }),
     ).toHaveCount(0);
+    await expect(
+      row.getByRole("link", { name: "打开下载页 notes.txt" }),
+    ).toHaveAttribute("href", "/file/2025/01/02/upload-001.txt");
     await expect(row.locator(".link-value").nth(1)).toHaveText(
       "[notes.txt](http://127.0.0.1:4173/file/2025/01/02/upload-001.txt)",
     );
@@ -536,7 +539,7 @@ test.describe("IMG image hosting UI", () => {
     await expect(rows).toHaveCount(0);
   });
 
-  test("rejects files over 50 MiB on the client without calling upload API", async ({
+  test("rejects files over 80 MiB on the client without calling upload API", async ({
     page,
   }) => {
     await openApp(page);
@@ -555,7 +558,7 @@ test.describe("IMG image hosting UI", () => {
       input.files = dt.files;
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }, MAX);
-    await expect(page.locator(".notice")).toContainText("超过 50 MB");
+    await expect(page.locator(".notice")).toContainText("超过 80 MB");
     await expect(page.locator(".file-row")).toHaveCount(0);
     expect(uploads).toBe(0);
   });
